@@ -6,7 +6,7 @@ on:
 jobs:
   build-and-extract:
     # 使用 GitHub 提供的原生 Intel x86_64 macOS 云端机器
-    runs-on: macos-13
+    runs-on: macos-15-intel
 
     steps:
       - name: 1. 拉取源码
