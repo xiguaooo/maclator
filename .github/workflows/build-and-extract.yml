@@ -1,0 +1,72 @@
+name: Build Maclator & Extract Minimal ARM64 Rootfs
+
+on:
+  workflow_dispatch: # 允许在网页端手动一键触发
+
+jobs:
+  build-and-extract:
+    # 使用 GitHub 提供的原生 Intel x86_64 macOS 云端机器
+    runs-on: macos-13
+
+    steps:
+      - name: 1. 拉取源码
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 2. 安装编译依赖与 ipsw 解包工具
+        run: |
+          brew update
+          brew install cmake ninja pkg-config llvm blacktop/tap/ipsw
+
+      - name: 3. 编译 x86_64 版 Maclator 与 Metal 桥接层
+        run: |
+          if [ -f "CMakeLists.txt" ]; then
+            cmake -B build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=x86_64
+            cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+          elif ls *.xcodeproj 1> /dev/null 2>&1; then
+            PROJECT_FILE=$(ls *.xcodeproj | head -n 1)
+            xcodebuild -project "$PROJECT_FILE" \
+              -configuration Release \
+              -arch x86_64 \
+              CONFIGURATION_BUILD_DIR="$PWD/build" \
+              build
+          elif [ -f "Makefile" ]; then
+            make ARCH=x86_64 -j$(sysctl -n hw.ncpu)
+          else
+            echo "未找到标准构建脚本，请检查仓库结构"
+            ls -la
+            exit 1
+          fi
+
+      - name: 4. 远程流式提取精简版 ARM64 运行库
+        run: |
+          mkdir -p dist/bin dist/arm64_rootfs
+          # 获取 Apple Silicon (Mac14,2) 最新官方固件直链
+          IPSW_URL=$(ipsw download ipsw --device Mac14,2 --latest --urls | grep -E '\.ipsw$' | head -n 1)
+          echo "Target IPSW URL: $IPSW_URL"
+          
+          # 仅在线抽取 dyld_shared_cache_arm64e，不下载完整 15GB 镜像
+          ipsw extract --remote "$IPSW_URL" --dyld --dyld-arch arm64e -o dist/arm64_rootfs
+          
+          # 删除非必要的映射表文件以缩小体积
+          find dist/arm64_rootfs -name "*.map" -delete || true
+
+      - name: 5. 打包编译产物与运行库
+        run: |
+          find build -maxdepth 3 -type f \( -perm +111 -o -name "*.dylib" -o -name "*.metallib" \) \
+            ! -name "*.o" ! -name "*.cmake" ! -name "CMake*" \
+            -exec cp -v {} dist/bin/ \; 2>/dev/null || true
+          
+          cp -v README.md dist/ 2>/dev/null || true
+          tar -czf maclator-full-bundle-x86_64.tar.gz -C dist .
+          ls -lh maclator-full-bundle-x86_64.tar.gz
+
+      - name: 6. 上传懒人包至 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: maclator-full-bundle-x86_64
+          path: maclator-full-bundle-x86_64.tar.gz
+          retention-days: 30
