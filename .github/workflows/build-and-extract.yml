@@ -24,7 +24,6 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
-          # macos-15-intel 默认自带 rustc/cargo 与 clang，若无则快速补装
           if ! command -v cargo >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -32,27 +31,21 @@ jobs:
           cargo --version
           clang --version
 
-          # 仅安装 ipsw（不升级其他包，约 20 秒完成）
-                    # 添加并信任第三方源，指定以 formula 方式安装 ipsw
           brew tap blacktop/tap
           brew trust blacktop/tap
           brew install --formula blacktop/tap/ipsw
-          ipsw --version
-
-          ipsw --version
+          ipsw version
 
       - name: 3. 执行官方编译与安装脚本 (install.sh)
         run: |
           chmod +x scripts/*.sh gpu/build.sh
           mkdir -p "$PWD/dist/bin"
-          # 使用 PREFIX 直接将 maclator、gpu/*.dylib 和 3 个启动脚本安装到 dist/bin
           PREFIX="$PWD/dist/bin" ./scripts/install.sh
           ls -la "$PWD/dist/bin" "$PWD/dist/bin/gpu"
 
       - name: 4. 执行官方运行库提取脚本 (fetch-sysroot.sh)
         env:
           MACLATOR_SYSROOT_ROOT: ${{ github.workspace }}/dist/maclator-sysroot
-          # 强制一并提取匹配版本的 arm64e dyld，防止你的本地 macOS 主版本与云端 (macOS 15) 不一致
           MACLATOR_FETCH_DYLD: "1"
         run: |
           mkdir -p "$MACLATOR_SYSROOT_ROOT"
