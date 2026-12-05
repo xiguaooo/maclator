@@ -1,16 +1,12 @@
-name: Build Maclator & Fetch Sysroot (Official)
+name: Build Maclator Only (x86_64)
 
 on:
   workflow_dispatch:
-    inputs:
-      macos_version:
-        description: '目标 sysroot 版本（留空默认 auto，即匹配 macOS 15）'
-        required: false
-        default: 'auto'
 
 jobs:
-  build-and-extract:
+  build-maclator:
     runs-on: macos-15-intel
+    timeout-minutes: 15
 
     steps:
       - name: 1. 拉取源码
@@ -18,23 +14,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: 2. 检查 Rust 与安装 ipsw
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_UPGRADE: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      - name: 2. 检查 Rust 环境
         run: |
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-          fi
           cargo --version
           clang --version
-
-          brew tap blacktop/tap
-          brew trust blacktop/tap
-          brew install --formula blacktop/tap/ipsw
-          ipsw version
 
       - name: 3. 执行官方编译与安装脚本 (install.sh)
         run: |
@@ -43,23 +26,14 @@ jobs:
           PREFIX="$PWD/dist/bin" ./scripts/install.sh
           ls -la "$PWD/dist/bin" "$PWD/dist/bin/gpu"
 
-      - name: 4. 执行官方运行库提取脚本 (fetch-sysroot.sh)
-        env:
-          MACLATOR_SYSROOT_ROOT: ${{ github.workspace }}/dist/maclator-sysroot
-          MACLATOR_FETCH_DYLD: "1"
+      - name: 4. 打包编译产物
         run: |
-          mkdir -p "$MACLATOR_SYSROOT_ROOT"
-          ./scripts/fetch-sysroot.sh "${{ inputs.macos_version || 'auto' }}"
-          ls -lh "$MACLATOR_SYSROOT_ROOT"/*
+          tar -czf maclator-bin-x86_64.tar.gz -C dist .
+          ls -lh maclator-bin-x86_64.tar.gz
 
-      - name: 5. 打包完整产物
-        run: |
-          tar -czf maclator-x86_64-bundle.tar.gz -C dist .
-          ls -lh maclator-x86_64-bundle.tar.gz
-
-      - name: 6. 上传懒人包至 Artifacts
+      - name: 5. 上传程序包至 Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: maclator-x86_64-bundle
-          path: maclator-x86_64-bundle.tar.gz
+          name: maclator-bin-x86_64
+          path: maclator-bin-x86_64.tar.gz
           retention-days: 30
