@@ -1,0 +1,67 @@
+name: Fetch ARM64e Sysroot Only
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_version:
+        description: '目标 macOS 版本（留空默认 auto，建议与你本机大版本一致，如 15 或 14）'
+        required: false
+        default: 'auto'
+
+jobs:
+  fetch-sysroot:
+    runs-on: macos-15-intel
+    # 硬性超时保护，防止再次出现 2 小时无限卡死
+    timeout-minutes: 30
+
+    steps:
+      - name: 1. 拉取源码（获取官方提取脚本）
+        uses: actions/checkout@v4
+
+      - name: 2. 安装 ipsw 工具
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          brew tap blacktop/tap
+          brew trust blacktop/tap
+          brew install --formula blacktop/tap/ipsw
+          ipsw version
+
+      - name: 3. 执行官方运行库提取脚本（带实时进度监控）
+        env:
+          MACLATOR_SYSROOT_ROOT: ${{ github.workspace }}/dist/maclator-sysroot
+          MACLATOR_FETCH_DYLD: "1"
+        run: |
+          chmod +x scripts/fetch-sysroot.sh
+          mkdir -p "$MACLATOR_SYSROOT_ROOT"
+
+          # 启动后台监控：每 30 秒打印一次目录体积，判断是在下载还是假死
+          (
+            while true; do
+              sleep 30
+              SIZE=$(du -sh "$MACLATOR_SYSROOT_ROOT" 2>/dev/null | awk '{print $1}')
+              TMP_SIZE=$(du -sh /tmp 2>/dev/null | awk '{print $1}')
+              echo "[进度监控 $(date +%H:%M:%S)] sysroot目录: ${SIZE:-0B} | 临时缓存(/tmp): ${TMP_SIZE:-0B}"
+            done
+          ) &
+          MONITOR_PID=$!
+          trap "kill $MONITOR_PID 2>/dev/null || true" EXIT
+
+          ./scripts/fetch-sysroot.sh "${{ inputs.macos_version || 'auto' }}"
+          ls -lh "$MACLATOR_SYSROOT_ROOT"/*
+
+      - name: 4. 打包 arm64e 运行库
+        run: |
+          # 清理非必要的映射表文件以缩小体积
+          find dist/maclator-sysroot -name "*.map" -delete || true
+          tar -czf maclator-sysroot-arm64e.tar.gz -C dist maclator-sysroot
+          ls -lh maclator-sysroot-arm64e.tar.gz
+
+      - name: 5. 上传运行库至 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: maclator-sysroot-arm64e
+          path: maclator-sysroot-arm64e.tar.gz
+          retention-days: 30
