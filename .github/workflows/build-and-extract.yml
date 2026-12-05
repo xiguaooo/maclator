@@ -33,7 +33,12 @@ jobs:
           clang --version
 
           # 仅安装 ipsw（不升级其他包，约 20 秒完成）
-          brew install blacktop/tap/ipsw
+                    # 添加并信任第三方源，指定以 formula 方式安装 ipsw
+          brew tap blacktop/tap
+          brew trust blacktop/tap
+          brew install --formula blacktop/tap/ipsw
+          ipsw --version
+
           ipsw --version
 
       - name: 3. 执行官方编译与安装脚本 (install.sh)
