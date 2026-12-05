@@ -1,11 +1,15 @@
-name: Build Maclator & Extract Minimal ARM64 Rootfs
+name: Build Maclator & Fetch Sysroot (Official)
 
 on:
-  workflow_dispatch: # 允许在网页端手动一键触发
+  workflow_dispatch:
+    inputs:
+      macos_version:
+        description: '目标 sysroot 版本（留空默认 auto，即匹配 macOS 15）'
+        required: false
+        default: 'auto'
 
 jobs:
   build-and-extract:
-    # 使用 GitHub 提供的原生 Intel x86_64 macOS 云端机器
     runs-on: macos-15-intel
 
     steps:
@@ -14,59 +18,50 @@ jobs:
         with:
           submodules: recursive
 
-      - name: 2. 安装编译依赖与 ipsw 解包工具
+      - name: 2. 检查 Rust 与安装 ipsw
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
-          brew update
-          brew install cmake ninja pkg-config llvm blacktop/tap/ipsw
-
-      - name: 3. 编译 x86_64 版 Maclator 与 Metal 桥接层
-        run: |
-          if [ -f "CMakeLists.txt" ]; then
-            cmake -B build -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_OSX_ARCHITECTURES=x86_64
-            cmake --build build --config Release -j$(sysctl -n hw.ncpu)
-          elif ls *.xcodeproj 1> /dev/null 2>&1; then
-            PROJECT_FILE=$(ls *.xcodeproj | head -n 1)
-            xcodebuild -project "$PROJECT_FILE" \
-              -configuration Release \
-              -arch x86_64 \
-              CONFIGURATION_BUILD_DIR="$PWD/build" \
-              build
-          elif [ -f "Makefile" ]; then
-            make ARCH=x86_64 -j$(sysctl -n hw.ncpu)
-          else
-            echo "未找到标准构建脚本，请检查仓库结构"
-            ls -la
-            exit 1
+          # macos-15-intel 默认自带 rustc/cargo 与 clang，若无则快速补装
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
+          cargo --version
+          clang --version
 
-      - name: 4. 远程流式提取精简版 ARM64 运行库
-        run: |
-          mkdir -p dist/bin dist/arm64_rootfs
-          # 获取 Apple Silicon (Mac14,2) 最新官方固件直链
-          IPSW_URL=$(ipsw download ipsw --device Mac14,2 --latest --urls | grep -E '\.ipsw$' | head -n 1)
-          echo "Target IPSW URL: $IPSW_URL"
-          
-          # 仅在线抽取 dyld_shared_cache_arm64e，不下载完整 15GB 镜像
-          ipsw extract --remote "$IPSW_URL" --dyld --dyld-arch arm64e -o dist/arm64_rootfs
-          
-          # 删除非必要的映射表文件以缩小体积
-          find dist/arm64_rootfs -name "*.map" -delete || true
+          # 仅安装 ipsw（不升级其他包，约 20 秒完成）
+          brew install blacktop/tap/ipsw
+          ipsw --version
 
-      - name: 5. 打包编译产物与运行库
+      - name: 3. 执行官方编译与安装脚本 (install.sh)
         run: |
-          find build -maxdepth 3 -type f \( -perm +111 -o -name "*.dylib" -o -name "*.metallib" \) \
-            ! -name "*.o" ! -name "*.cmake" ! -name "CMake*" \
-            -exec cp -v {} dist/bin/ \; 2>/dev/null || true
-          
-          cp -v README.md dist/ 2>/dev/null || true
-          tar -czf maclator-full-bundle-x86_64.tar.gz -C dist .
-          ls -lh maclator-full-bundle-x86_64.tar.gz
+          chmod +x scripts/*.sh gpu/build.sh
+          mkdir -p "$PWD/dist/bin"
+          # 使用 PREFIX 直接将 maclator、gpu/*.dylib 和 3 个启动脚本安装到 dist/bin
+          PREFIX="$PWD/dist/bin" ./scripts/install.sh
+          ls -la "$PWD/dist/bin" "$PWD/dist/bin/gpu"
+
+      - name: 4. 执行官方运行库提取脚本 (fetch-sysroot.sh)
+        env:
+          MACLATOR_SYSROOT_ROOT: ${{ github.workspace }}/dist/maclator-sysroot
+          # 强制一并提取匹配版本的 arm64e dyld，防止你的本地 macOS 主版本与云端 (macOS 15) 不一致
+          MACLATOR_FETCH_DYLD: "1"
+        run: |
+          mkdir -p "$MACLATOR_SYSROOT_ROOT"
+          ./scripts/fetch-sysroot.sh "${{ inputs.macos_version || 'auto' }}"
+          ls -lh "$MACLATOR_SYSROOT_ROOT"/*
+
+      - name: 5. 打包完整产物
+        run: |
+          tar -czf maclator-x86_64-bundle.tar.gz -C dist .
+          ls -lh maclator-x86_64-bundle.tar.gz
 
       - name: 6. 上传懒人包至 Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: maclator-full-bundle-x86_64
-          path: maclator-full-bundle-x86_64.tar.gz
+          name: maclator-x86_64-bundle
+          path: maclator-x86_64-bundle.tar.gz
           retention-days: 30
